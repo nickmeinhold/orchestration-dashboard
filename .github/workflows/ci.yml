@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # Detect docs-only changes to skip expensive builds
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            code:
+              - '!(**.md|**.txt|LICENSE)'
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        stack: [backend, frontend]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # --- Backend (Node.js) ---
+      - name: Setup Node.js
+        if: matrix.stack == 'backend'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        if: matrix.stack == 'backend'
+        run: npm ci
+        working-directory: backend
+
+      - name: Build backend
+        if: matrix.stack == 'backend'
+        run: npm run build
+        working-directory: backend
+
+      - name: Test backend with coverage
+        if: matrix.stack == 'backend'
+        run: npm run test:coverage
+        working-directory: backend
+
+      # --- Frontend (Flutter) ---
+      - name: Setup Flutter
+        if: matrix.stack == 'frontend'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install frontend dependencies
+        if: matrix.stack == 'frontend'
+        run: flutter pub get
+        working-directory: frontend
+
+      - name: Analyze frontend
+        if: matrix.stack == 'frontend'
+        run: flutter analyze
+        working-directory: frontend
+
+      - name: Test frontend
+        if: matrix.stack == 'frontend'
+        run: flutter test
+        working-directory: frontend
+
+  # Always-passing job for branch protection when docs-only changes skip tests
+  test-gate:
+    runs-on: ubuntu-latest
+    needs: [changes, test]
+    if: always()
+    steps:
+      - name: Check test results
+        run: |
+          if [ "${{ needs.changes.outputs.code }}" == "false" ]; then
+            echo "Docs-only change — skipping tests"
+            exit 0
+          fi
+          if [ "${{ needs.test.result }}" == "success" ]; then
+            exit 0
+          fi
+          exit 1
